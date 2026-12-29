@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>Rubik Timer</title>
+  <path d="M27 5h10M32 6v6M51 15l4-4" stroke="#ffd13b" stroke-width="6" stroke-linecap="round"/>
+  <rect x="5" y="10" width="54" height="53" rx="13" fill="#10131b"/>
+  <g stroke="#10131b" stroke-width="1">
+    <rect x="8" y="13" width="15" height="15" rx="4" fill="#f75950"/>
+    <rect x="24.5" y="13" width="15" height="15" rx="4" fill="#ffd13b"/>
+    <rect x="41" y="13" width="15" height="15" rx="4" fill="#f4f7ff"/>
+    <rect x="8" y="29.5" width="15" height="15" rx="4" fill="#ff913c"/>
+    <rect x="41" y="29.5" width="15" height="15" rx="4" fill="#438fff"/>
+    <rect x="8" y="46" width="15" height="14" rx="4" fill="#f4f7ff"/>
+    <rect x="24.5" y="46" width="15" height="14" rx="4" fill="#438fff"/>
+    <rect x="41" y="46" width="15" height="14" rx="4" fill="#43c781"/>
+  </g>
+  <circle cx="32" cy="37" r="14" fill="#10131b"/>
+  <path d="M32 28v9l7 4" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
