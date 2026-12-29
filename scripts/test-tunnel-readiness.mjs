@@ -1,0 +1,10 @@
+import { strict as assert } from 'node:assert';
+import {probeTunnel,waitForTunnel} from '../scripts/tunnel-readiness.mjs';
+const url='https://example-test.trycloudflare.com';let calls=[];
+await probeTunnel(url,async input=>{calls.push(String(input));return calls.length===1?new Response(JSON.stringify({Status:0,Answer:[{type:1,data:'192.0.2.1'}]})):new Response('<title>Rubik Timer cube scanner</title>')});
+assert.equal(calls.length,2);
+calls=[];await assert.rejects(probeTunnel(url,async input=>{calls.push(String(input));return new Response(JSON.stringify({Status:3}))}));assert.equal(calls.length,1);
+await assert.rejects(probeTunnel(url,async input=>String(input).includes('dns-query')?new Response(JSON.stringify({Status:0,Answer:[{type:1}]})):new Response('wrong site')));
+let attempts=0,time=0;await waitForTunnel(url,{probe:async()=>{if(++attempts<3)throw Error('not yet')},timeout:100,interval:10,now:()=>time,sleep:async ms=>{time+=ms}});assert.equal(attempts,3);
+time=0;await assert.rejects(waitForTunnel(url,{probe:async()=>{throw Error('dns')},timeout:20,interval:10,now:()=>time,sleep:async ms=>{time+=ms}}),/DNS settings/);
+console.log('Tunnel DNS, HTTPS verification, retry and timeout checks passed.');

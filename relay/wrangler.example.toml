@@ -1,0 +1,16 @@
+# Copy to wrangler.toml before deploying. Authenticate with wrangler login.
+name = "rubik-timer-scanner-relay"
+main = "worker.js"
+compatibility_date = "2025-04-01"
+
+[vars]
+# Use the exact Pages origin, without the repository path or trailing slash.
+ALLOWED_ORIGIN = "https://replace-me.github.io"
+
+[[durable_objects.bindings]]
+name = "PAIRING_ROOMS"
+class_name = "PairingRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PairingRoom"]

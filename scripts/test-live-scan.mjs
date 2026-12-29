@@ -1,0 +1,23 @@
+import { strict as assert } from 'node:assert';
+import { StableFace, centerColor } from '../scanner/live.js';
+const rgb={U:[245,245,245],R:[230,20,40],F:[20,190,55],D:[235,225,25],L:[235,120,25],B:[30,80,225]};
+for(const [face,color] of Object.entries(rgb))assert.equal(centerColor(color),face);
+assert.equal(centerColor([15,15,15]),null);
+for(const color of [[240,220,185],[180,193,225],[210,200,170]])assert.equal(centerColor(color),'U');
+assert.equal(centerColor([225,205,45]),'D');
+assert.notEqual(centerColor([235,120,25]),'U');
+const stable=new StableFace({duration:1000,minFrames:5}), frame=color=>Array.from({length:9},()=>color.slice());
+for(let t=0;t<1000;t+=200)assert.equal(stable.push(frame(rgb.F),'F',t).samples,undefined);
+assert.deepEqual(stable.push(frame(rgb.F),'F',1000).samples,frame(rgb.F));
+stable.push(frame(rgb.F),'F',2000);assert.equal(stable.push(frame(rgb.R),'F',2200).progress,0);
+for(let t=3000;t<4000;t+=200)stable.push(frame(rgb.F),'F',t);
+const changed=frame(rgb.F);changed[0]=rgb.R;
+assert.ok(stable.push(changed,'F',4000).progress>0);
+assert.ok(stable.push(changed,'F',4200).progress>0);
+assert.equal(stable.push(changed,'F',4400).progress,0);
+const jitter=new StableFace({duration:1000,minFrames:5});
+for(let t=0;t<800;t+=200){const f=frame(rgb.F);f[0][1]+=t%400?18:0;assert.equal(jitter.push(f,'F',t).samples,undefined)}
+const stray=frame(rgb.F);stray[0]=rgb.R;assert.ok(jitter.push(stray,'F',800).progress>0);
+assert.deepEqual(jitter.push(frame(rgb.F),'F',1000).samples,frame(rgb.F));
+const wrongCenter=new StableFace({duration:1000,minFrames:5});wrongCenter.push(frame(rgb.F),'F',0);wrongCenter.push(frame(rgb.F),'F',200);assert.equal(wrongCenter.push(frame(rgb.R),'F',400).progress,0);
+console.log('Live scan tolerates jitter and brief outliers while rejecting sustained movement and wrong centers.');

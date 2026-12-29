@@ -1,0 +1,12 @@
+import { strict as assert } from 'node:assert';
+import { classifyShots } from '../scanner/colors.js';
+const rgb={U:[245,245,245],R:[230,20,40],F:[20,190,55],D:[235,225,25],L:[235,120,25],B:[30,80,225]};
+const shots=Object.keys(rgb).map(face=>({face,samples:Array.from({length:9},()=>[...rgb[face]])}));
+shots.find(s=>s.face==='F').samples[0]=[229,22,41];
+shots.find(s=>s.face==='U').samples[8]=[20,188,55];
+const scan=classifyShots(shots);assert.equal(scan.faces.F[0],'R');assert.equal(scan.faces.U[8],'F');assert.equal(scan.faces.F[4],'F');assert.equal(scan.uncertain.F[0],false);
+const ambiguous=shots.map(s=>({face:s.face,samples:s.samples.map(v=>[...v])}));ambiguous.find(s=>s.face==='R').samples[4]=[...rgb.L];
+assert.equal(classifyShots(ambiguous).uncertain.L[0],true);
+const shadow=shots.map(s=>({face:s.face,samples:s.samples.map(v=>[...v])}));shadow.find(s=>s.face==='R').samples[4]=[140,20,25];shadow.find(s=>s.face==='F').samples[0]=[240,55,40];assert.equal(classifyShots(shadow).faces.F[0],'R');
+const mixed=Object.entries(rgb).map(([face,c])=>({face,samples:Array.from({length:9},()=>[...c])}));mixed.find(s=>s.face==='R').samples[0]=[245,90,40];const adjusted=classifyShots(mixed);assert.equal(adjusted.faces.R[0],'R');assert.equal(adjusted.uncertain.R[0],true);assert.equal(adjusted.balanced,true);
+console.log('Color classification and uncertainty checks passed.');

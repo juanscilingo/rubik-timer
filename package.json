@@ -1,0 +1,31 @@
+{
+  "dependencies": {
+    "cubing": "^0.66.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rubiks-cube-solver": "^1.2.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "vite": "^6.4.6"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 8000 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 8000 --strictPort",
+    "inspect": "node scripts/inspect.mjs",
+    "test:cube-state": "node scripts/check-cube-state.mjs",
+    "scan": "node scripts/scan-server.mjs",
+    "test:phone": "node scripts/test-phone.mjs",
+    "test:scan-colors": "node scripts/test-scan-colors.mjs",
+    "test:live": "node scripts/test-live-scan.mjs && node scripts/test-live-browser.mjs",
+    "test:relay": "node scripts/test-relay.mjs",
+    "test:orientation": "node scripts/test-orientation.mjs",
+    "test:solver": "node scripts/test-cfop.mjs && node scripts/test-cube-solver-browser.mjs",
+    "test:mobile-lan": "node scripts/test-mobile-lan.mjs",
+    "test:mobile-layout": "node scripts/test-mobile-layout.mjs"
+  },
+  "type": "module"
+}
