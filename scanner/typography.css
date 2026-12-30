@@ -1,0 +1,7 @@
+:root {
+  --app-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--app-font);
+}
+button, input, select, option, textarea, kbd, code, pre, samp, output {
+  font-family: inherit;
+}
