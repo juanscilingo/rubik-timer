@@ -1,4 +1,4 @@
-import { classifyShots } from './colors.js';
+import { calibrate, classifyShots } from './colors.js';
 import { StableFace } from './live.js';
 import { findOrientations, rotateFace } from './orientation.js';
 const steps=[{face:'F',name:'green'},{face:'R',name:'red'},{face:'B',name:'blue'},{face:'L',name:'orange'},{face:'U',name:'white'},{face:'D',name:'yellow'}];
@@ -43,7 +43,7 @@ function renderReview(){
   ? `Some colors don't add up (${colorMismatch.map(([f,n])=>`${names[f]} ${n}/9`).join(', ')}). Compare the faces below and correct or rescan any that don't match your cube.${hasUncertain?' Faces marked “Check first” had less reliable readings.':''}`
   : !orientationOptions.length?'These colors do not form a valid cube in any orientation. Compare the faces and correct or rescan any that look wrong.'
   : ambiguous&&!orientationConfirmed?'More than one cube arrangement fits these scans. Compare the options with your cube, then choose the matching arrangement.'
-  : reviewScan.balanced?'Color counts helped suggest some red and orange stickers. Check the marked faces and correct any mistakes.'
+  : reviewScan.balanced?'Color counts helped identify some stickers. Check the marked faces and correct any mistakes.'
   : hasUncertain?'Some colors were hard to distinguish. Check the marked faces first and correct or rescan any that look wrong.':'Make sure these colors match your cube before sending. You can rescan any face.';
  $('#orientation-panel').hidden=!ambiguous;
  $('#orientation-message').textContent=`Possible arrangement ${orientationIndex+1} of ${orientationOptions.length}${orientationConfirmed?' · Selected':''}`;
@@ -73,10 +73,20 @@ function correctSticker(face,index){
 $('#orientation-prev').onclick=()=>{orientationIndex=(orientationIndex+orientationOptions.length-1)%orientationOptions.length;orientationConfirmed=false;renderReview()};
 $('#orientation-next').onclick=()=>{orientationIndex=(orientationIndex+1)%orientationOptions.length;orientationConfirmed=false;renderReview()};
 $('#orientation-confirm').onclick=()=>{orientationConfirmed=true;renderReview()};
-function draw(now){if(!stream)return;if(video.readyState>=2){const size=Math.min(video.videoWidth,video.videoHeight),x=(video.videoWidth-size)/2,y=(video.videoHeight-size)/2;ctx.drawImage(video,x,y,size,size,0,0,360,360);if(now-lastSample>=125&&now>=holdUntil){lastSample=now;const reading=stable.push(sample(),currentStep().face,now);$('#progress').value=reading.progress;$('#guidance').textContent=reading.progress?'Hold steady…':reading.reason==='center'?'Center the requested face in the grid and use even light.':reading.reason==='movement'?'Keep the cube steady and avoid glare.':'Fill the grid with the requested face and hold steady.';if(reading.samples){if(retakeFace){const index=shots.findIndex(s=>s.face===retakeFace);shots[index]={face:retakeFace,samples:reading.samples};delete overrides[retakeFace];delete reviewRotations[retakeFace];finish();return}shots.push({face:currentStep().face,samples:reading.samples});if(shots.length===6){finish();return}holdUntil=now+900;$('#guidance').textContent='Face recorded. Turn the cube as shown.';update()}}}frame=requestAnimationFrame(draw)}
+const guide=[...document.querySelectorAll('.guide i')];
+let recognize=calibrate([]);
+function preview(samples){
+ guide.forEach((tile,i)=>{
+  const match=samples&&recognize(samples[i]).match;
+  if(match)tile.style.setProperty('--match',colors[match]);
+  else tile.style.removeProperty('--match');
+ });
+}
+function draw(now){if(!stream)return;if(video.readyState>=2){const size=Math.min(video.videoWidth,video.videoHeight),x=(video.videoWidth-size)/2,y=(video.videoHeight-size)/2;ctx.drawImage(video,x,y,size,size,0,0,360,360);if(now-lastSample>=125&&now>=holdUntil){lastSample=now;const samples=sample(),reading=stable.push(samples,currentStep().face,now);preview(reading.reason||reading.samples?null:samples);$('#progress').value=reading.progress;$('#guidance').textContent=reading.progress?'Hold steady…':reading.reason==='center'?'Center the requested face in the grid and use even light.':reading.reason==='movement'?'Keep the cube steady and avoid glare.':'Fill the grid with the requested face and hold steady.';if(reading.samples){if(retakeFace){const index=shots.findIndex(s=>s.face===retakeFace);shots[index]={face:retakeFace,samples:reading.samples};delete overrides[retakeFace];delete reviewRotations[retakeFace];finish();return}shots.push({face:currentStep().face,samples:reading.samples});if(shots.length===6){finish();return}recognize=calibrate(shots);holdUntil=now+900;$('#guidance').textContent='Face recorded. Turn the cube as shown.';update()}}}frame=requestAnimationFrame(draw)}
 async function start(face=null){
  try{
   stop();retakeFace=face;if(!face){shots=[];overrides={};reviewRotations={}}status('');holdUntil=0;lastSample=0;
+  recognize=calibrate(shots.filter(s=>s.face!==face));preview(null);
   $('#review').hidden=true;$('#capture').hidden=false;$('#start').hidden=true;$('#restart').hidden=!!face;$('#cancel-retake').hidden=!face;update();
   if(!/^[a-f0-9]{64}$/.test(token))throw Error('This pairing link is invalid. Scan the QR code again.');
   if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera access requires HTTPS. Reopen the pairing link and allow camera access.');

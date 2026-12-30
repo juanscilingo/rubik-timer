@@ -1,8 +1,13 @@
-// Accept a face from a sustained run of consistent samples, tolerating brief camera jitter.
+// Glare can dilute green enough to pass the general white saturation check.
+// Require green to stand out from BOTH other channels to exclude cream and cyan.
+export function paleGreen([r,g,b]){
+ return g>80 && Math.min(r,b)>g*.65 && g-Math.max(r,b)>=g*.18;
+}
 export function centerColor([r,g,b]) {
  const max=Math.max(r,g,b),min=Math.min(r,g,b),delta=max-min;
  if(max<55)return null;
  // White plastic often appears cream or bluish under indoor lighting.
+ if(paleGreen([r,g,b]))return 'F';
  if(delta<max*.35 && min>80)return 'U';
  if(delta<45)return null;
  let h=max===r?60*((g-b)/delta%6):max===g?60*((b-r)/delta+2):60*((r-g)/delta+4);if(h<0)h+=360;
