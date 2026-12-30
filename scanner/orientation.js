@@ -12,9 +12,25 @@ export function validCube(faces){
  return twist%3===0&&flip%2===0&&parity(cp)===parity(ep);
 }
 export function rotateFace(a){return [a[6],a[3],a[0],a[7],a[4],a[1],a[8],a[5],a[2]]}
-export function findOrientations(faces){
+export function findOrientations(faces,limit=Infinity){
  const keys=['U','R','F','D','L','B'],variants=Object.fromEntries(keys.map(f=>{const v=[faces[f]];for(let i=1;i<4;i++)v.push(rotateFace(v[i-1]));return [f,v]}));
  const result=[],seen=new Set(),current={};
- function visit(i){if(i===keys.length){if(!validCube(current))return;const key=keys.map(f=>current[f].join('')).join('');if(!seen.has(key)){seen.add(key);result.push(Object.fromEntries(keys.map(f=>[f,current[f].slice()])))}return}const f=keys[i];for(const a of variants[f]){current[f]=a;visit(i+1)}}
+ // Reject rotations as soon as a completed corner has impossible colors.
+ const checks=keys.map((_,i)=>cornerSlots.filter(slots=>Math.max(...slots.map(s=>keys.indexOf(s[0])))===i));
+ const triples=new Set(cornerColors.flatMap(([a,b,c])=>[a+b+c,b+c+a,c+a+b]));
+ function visit(i){
+  if(i===keys.length){
+   if(!validCube(current))return;
+   const key=keys.map(f=>current[f].join('')).join('');
+   if(!seen.has(key)){seen.add(key);result.push(Object.fromEntries(keys.map(f=>[f,current[f].slice()])))}
+   return;
+  }
+  const f=keys[i];
+  for(const a of variants[f]){
+   current[f]=a;
+   if(checks[i].every(([x,y,z])=>triples.has(sticker(current,x)+sticker(current,y)+sticker(current,z))))visit(i+1);
+   if(result.length>=limit)return;
+  }
+ }
  visit(0);return result;
 }

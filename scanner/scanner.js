@@ -11,12 +11,23 @@ function update(){const s=currentStep();if(!s)return;$('#step').textContent=`${r
 function stop(){cancelAnimationFrame(frame);stream?.getTracks().forEach(t=>t.stop());stream=null;if(video)video.srcObject=null;stable.reset()}
 function sample(){
  const out=[];
+ const pixels=ctx.getImageData(0,0,360,360).data;
  for(let row=0;row<3;row++)for(let col=0;col<3;col++){
   const x=Math.round(360*(.08+.84*(col+.5)/3)),y=Math.round(360*(.08+.84*(row+.5)/3));
   // Center caps often have a printed logo; sample around it, inside the center tile.
-  const offsets=row===1&&col===1?[[-24,-24],[0,-24],[24,-24],[-24,0],[24,0],[-24,24],[0,24],[24,24]]:[[0,0]],channels=[[],[],[]];
-  for(const [dx,dy] of offsets){const data=ctx.getImageData(x+dx-4,y+dy-4,8,8).data;for(let i=0;i<data.length;i+=4)for(let j=0;j<3;j++)channels[j].push(data[i+j])}
-  out.push(channels.map(a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)]));
+  const offsets=row===1&&col===1?[[-24,-24],[0,-24],[24,-24],[-24,0],[24,0],[-24,24],[0,24],[24,24]]
+    :[[0,0],[-18,-18],[18,-18],[-18,18],[18,18]];
+  // Give each patch one vote so a small highlight cannot dominate a tile.
+  const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)];
+  const patches=offsets.map(([dx,dy])=>{
+   const channels=[[],[],[]];
+   for(let v=y+dy-4;v<y+dy+4;v++)for(let u=x+dx-4;u<x+dx+4;u++){
+    const index=4*(360*v+u);
+    for(let j=0;j<3;j++)channels[j].push(pixels[index+j]);
+   }
+   return channels.map(median);
+  });
+  out.push([0,1,2].map(j=>median(patches.map(p=>p[j]))));
  }
  return out;
 }
