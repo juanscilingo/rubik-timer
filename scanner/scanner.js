@@ -94,4 +94,55 @@ async function start(face=null){
  }catch(e){stop();if(!face)$('#start').hidden=false;status(e.name==='NotAllowedError'?'Camera permission was denied. Allow camera access in your browser settings.':e.message||'Could not open the camera.')}
 }
 $('#start').onclick=()=>start();$('#restart').onclick=()=>start();$('#rescan').onclick=()=>start();$('#cancel-retake').onclick=()=>finish();
-$('#send').onclick=async()=>{if(busy)return;busy=true;$('#send').disabled=true;try{const response=await fetch(relay?relay+'/scan/'+token:'/api/scan/'+token,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({faces:result})});if(!response.ok){const payload=await response.json();throw Error(payload.error||'Could not send scan')}$('#review').hidden=true;$('#done').hidden=false;status('')}catch(e){status(e.message||'Could not send scan. Check the connection.');$('#send').disabled=false}finally{busy=false}};window.addEventListener('pagehide',stop);update();
+const endpoint=relay?relay+'/scan/'+token:'/api/scan/'+token;
+let checkTimer,ended=false;
+function endPairing(){
+ ended=true;clearTimeout(checkTimer);stop();
+ for(const id of ['capture','review','done'])$('#'+id).hidden=true;
+ status('Pairing ended. Scan a new QR code on your computer.');
+}
+function readyAgain(){
+ shots=[];retakeFace=null;overrides={};reviewRotations={};
+ $('#done').hidden=true;$('#capture').hidden=false;
+ $('#restart').hidden=true;$('#start').hidden=false;
+ $('#guidance').textContent='Ready for another cube. Tap Start camera when you’re ready.';
+ status('');update();
+}
+async function checkPairing(op='status'){
+ clearTimeout(checkTimer);
+ if(ended||document.hidden)return;
+ try{
+  const response=await fetch(endpoint+'?op='+op,{method:'POST'});
+  if(response.status===404){endPairing();return}
+  if(!response.ok)throw Error();
+  const data=await response.json();
+  if(ended)return;
+  if(data.pending){
+   stop();$('#capture').hidden=true;$('#review').hidden=true;$('#done').hidden=false;
+   $('#again').hidden=true;status('Waiting for the computer to receive your scan…');
+  }else if(!$('#done').hidden){
+   status('');$('#again').hidden=false;
+   if(data.requested)readyAgain();
+  }
+ }catch{
+  if(!$('#done').hidden)status('Reconnecting to the computer…');
+ }
+ if(!ended&&!document.hidden)checkTimer=setTimeout(checkPairing,$('#done').hidden?15000:3500);
+}
+$('#again').onclick=()=>{readyAgain();start()};
+$('#send').onclick=async()=>{
+ if(busy)return;
+ busy=true;$('#send').disabled=true;
+ try{
+  const response=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({faces:result})});
+  if(response.status===404){endPairing();return}
+  if(!response.ok){const payload=await response.json();throw Error(payload.error||'Could not send scan')}
+  $('#review').hidden=true;$('#done').hidden=false;$('#again').hidden=true;status('');
+  checkPairing();
+ }catch(e){status(e.message||'Could not send scan. Check the connection.');$('#send').disabled=false}
+ finally{busy=false}
+};
+window.addEventListener('pagehide',()=>{stop();clearTimeout(checkTimer)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkPairing()});
+update();
+if(/^[a-f0-9]{64}$/.test(token))checkPairing('join');
