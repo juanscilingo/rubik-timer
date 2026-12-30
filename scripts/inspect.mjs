@@ -46,6 +46,7 @@ try {
   await page.locator('.timer.idle').waitFor({ timeout: 2000 });
   await page.getByRole('button', { name: '3D Cube' }).click();
   await page.locator('twisty-player').waitFor();
+  await page.getByRole('tab',{name:'Algorithms'}).click();
   await page.getByRole('button', { name: 'Play algorithm' }).waitFor({ state: 'visible' });
   await page.waitForFunction(() => !document.querySelector('.algorithm-play')?.disabled, null, { timeout: 30000 });
   // Let the cube's initial fade-in finish before capturing its appearance.

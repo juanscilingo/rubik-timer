@@ -7,6 +7,7 @@ import { randomScrambleForEvent } from 'cubing/scramble';
 import { FACES, solvedFacelets, setupFromFacelets, faceletsFromPattern, patternFromFacelets } from './cube-state';
 import QRCode from 'qrcode';
 import { planSolution } from './cube-solver';
+import {useCubePlayback,PlaybackBar,CubeHistory} from './cube-playback';
 import '../style.css';
 
 const key = 'tempo-data-v1';
@@ -67,85 +68,211 @@ function PaintableCube({ faces, onPaint }) {
  useEffect(()=>{for(const tile of tiles.current){const {face,index}=tile.userData;tile.material.color.set(faceColors[faces[face][index]])}redraw.current?.()},[faces]);
  return <div ref={host} className="paint-cube" role="img" aria-label="Paintable 3D cube. Drag to rotate and click a sticker to paint it. The flat view below offers keyboard-accessible controls."/>;
 }
+const relay=import.meta.env.MODE==='tunnel'?'':(import.meta.env.VITE_SCANNER_RELAY_URL||'').replace(/\/$/,'');
+const pairingKey='rubik-phone:'+ (relay||'tunnel');
+const sessionBase=relay?relay+'/session/':'http://127.0.0.1:18444/api/session/';
 function PhoneScanner({ onResult }) {
  const [state,setState]=useState('starting'), [qr,setQr]=useState(''), [url,setUrl]=useState(''), [message,setMessage]=useState(''), [attempt,setAttempt]=useState(0);
  const resultRef=useRef(onResult); resultRef.current=onResult;
+ const active=useRef(null);
+ async function disconnect(){
+  const current=active.current;
+  if(!current)return;
+  current.cancelled=true;
+  setState('starting');
+  try{
+   const r=await fetch(current.url,{method:'DELETE'});
+   if(!r.ok&&r.status!==404)throw Error();
+   localStorage.removeItem(pairingKey);
+   setState('disconnected');
+  }catch{setMessage('Could not disconnect. Reconnect and try again.');setState('error')}
+ }
  useEffect(()=>{
-   let cancelled=false, timer, token, sessionUrl;
-   const relay=import.meta.env.MODE==='tunnel'?'':(import.meta.env.VITE_SCANNER_RELAY_URL||'').replace(/\/$/,'');
-   async function start(){
-     setState('starting');setMessage('');
-     try{
-       let session;
-       if(relay){
-         if(!relay.startsWith('https://'))throw new Error('The scanner relay must use HTTPS.');
-         const scanner=new URL(import.meta.env.VITE_SCANNER_PAGE_URL||'scanner/',location.href);
-         if(scanner.protocol!=='https:')throw new Error('Set VITE_SCANNER_PAGE_URL to the hosted HTTPS scanner page.');
-         token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
-         sessionUrl=relay+'/session/'+token;
-         const response=await fetch(sessionUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-         if(!response.ok)throw new Error('Could not create a phone pairing session.');
-         scanner.searchParams.set('relay',relay);scanner.hash=token;
-         session={token,setupUrl:scanner.href};
-       }else{
-         if(!['localhost','127.0.0.1'].includes(location.hostname))throw new Error('Phone pairing needs a configured hosted relay.');
-         const launch=await fetch('/__tempo/scan/start',{method:'POST'});
-         if(cancelled)return;
-         if(!launch.ok){let detail;try{detail=(await launch.json()).error}catch{}throw new Error(detail||'Could not start the local scanner.')}
-         const response=await fetch('http://127.0.0.1:18444/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-         if(!response.ok)throw new Error('Could not create a phone pairing session.');
-         session=await response.json();token=session.token;sessionUrl='http://127.0.0.1:18444/api/session/'+token;
-       }
-       if(cancelled){fetch(sessionUrl,{method:'DELETE'}).catch(()=>{});return}
-       const image=await QRCode.toDataURL(session.setupUrl,{width:240,margin:2,errorCorrectionLevel:'M'});
-       if(cancelled)return;setUrl(session.setupUrl);setQr(image);setState('waiting');
-       const poll=async()=>{try{const r=await fetch(sessionUrl);if(!r.ok)throw new Error('The pairing session expired. Please start again.');const data=await r.json();if(cancelled)return;if(data.result){resultRef.current(data.result);return}timer=setTimeout(poll,1500)}catch(err){if(!cancelled){setMessage(err.message||'Lost connection to the scanner.');setState('error')}}};
-       timer=setTimeout(poll,1000);
-     }catch(err){if(!cancelled){setMessage(err.message||'Could not start the scanner.');setState('error')}}
+  const current={cancelled:false};
+  active.current=current;
+  let timer;
+  const fail=err=>{if(!current.cancelled){setMessage(err.message);setState('error')}};
+  async function poll(){
+   try{
+    const r=await fetch(current.url);
+    if(current.cancelled)return;
+    if(r.status===404){localStorage.removeItem(pairingKey);setState('disconnected');return}
+    if(!r.ok)throw Error('Could not check the pairing.');
+    const data=await r.json();
+    if(current.cancelled)return;
+    if(data.result){
+     if(data.id){
+      const ack=await fetch(current.url+'?op=ack&id='+encodeURIComponent(data.id),{method:'POST'});
+      if(!ack.ok)throw Error('Could not confirm delivery. Try again.');
+     }else localStorage.removeItem(pairingKey);
+     if(!current.cancelled)resultRef.current(data.result);
+     return;
+    }
+    if(data.paired)setState('paired');
+    timer=setTimeout(poll,1500);
+   }catch(err){fail(err)}
+  }
+  async function start(){
+   setState('starting');
+   let session=JSON.parse(localStorage.getItem(pairingKey)||'null');
+   if(session&&/^[a-f0-9]{64}$/.test(session.token)){
+    try{
+     const r=await fetch(sessionBase+session.token+'?op=request',{method:'POST'});
+     if(current.cancelled)return;
+     if(r.status===404){localStorage.removeItem(pairingKey);session=null}
+     else if(!r.ok)throw Error('Could not reconnect to your phone.');
+    }catch(err){if(relay)throw err;session=null}
+   }else session=null;
+   if(!session&&relay){
+    const scanner=new URL(import.meta.env.VITE_SCANNER_PAGE_URL||'scanner/',location.href);
+    if(scanner.protocol!=='https:'||!relay.startsWith('https://'))throw Error('Phone pairing requires HTTPS.');
+    const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+    const r=await fetch(sessionBase+token,{method:'POST'});
+    if(!r.ok)throw Error('Could not create a phone pairing session.');
+    scanner.searchParams.set('relay',relay);scanner.hash=token;
+    session={token,setupUrl:scanner.href};
+   }else if(!session){
+    if(!['localhost','127.0.0.1'].includes(location.hostname))throw Error('Phone pairing needs a configured hosted relay.');
+    const launch=await fetch('/__tempo/scan/start',{method:'POST'});
+    if(!launch.ok)throw Error('Could not start the local scanner.');
+    if(current.cancelled)return;
+    const r=await fetch('http://127.0.0.1:18444/api/session',{method:'POST'});
+    if(!r.ok)throw Error('Could not create a phone pairing session.');
+    session=await r.json();
    }
-   const closePairing=()=>{if(token)fetch(sessionUrl,{method:'DELETE',keepalive:true}).catch(()=>{})};
-   window.addEventListener('pagehide',closePairing);
-   start();
-   return ()=>{cancelled=true;clearTimeout(timer);window.removeEventListener('pagehide',closePairing);closePairing()};
+   if(current.cancelled)return;
+   current.url=sessionBase+session.token;
+   localStorage.setItem(pairingKey,JSON.stringify(session));
+   const image=await QRCode.toDataURL(session.setupUrl,{width:240,margin:2,errorCorrectionLevel:'M'});
+   if(current.cancelled)return;
+   setUrl(session.setupUrl);setQr(image);setState('waiting');
+   poll();
+  }
+  start().catch(fail);
+  return ()=>{current.cancelled=true;clearTimeout(timer)};
  },[attempt]);
- return <div className="phone-pair"><span className="section-label">SCAN WITH YOUR PHONE</span><h2>Connect your phone.</h2>{state==='starting'?<p>Connecting your phone scanner…</p>:state==='error'?<><p className="editor-error" role="alert">{message}</p><p className="cube-note">{['localhost','127.0.0.1'].includes(location.hostname)?'Check your internet connection, that cloudflared is installed, and that port 18444 is available.':'The timer and cube remain available; phone pairing will need a hosted relay.'}</p><button className="secondary" onClick={()=>setAttempt(x=>x+1)}>Try again</button></>:<><p>Scan this code with your phone. Both devices need an internet connection.</p><img className="pair-qr" src={qr} alt="QR code to connect your phone"/><p className="cube-note">The temporary link uses Cloudflare. Your camera stays on your phone; only the detected colors are sent.</p><details><summary>Can't scan the code?</summary><p className="pair-url">{url}</p></details><p className="pair-wait"><span className="online-dot"/>Waiting for your scan…</p></>}</div>;
+ const code=<><img className="pair-qr" src={qr} alt="QR code to connect your phone"/><details><summary>Can't scan the code?</summary><p className="pair-url">{url}</p></details></>;
+ return <div className="phone-pair"><span className="section-label">SCAN WITH YOUR PHONE</span>
+  <h2>{state==='paired'?'Phone paired.':'Connect your phone.'}</h2>
+  {state==='starting'?<p>Connecting…</p>:state==='disconnected'||state==='error'?<>
+   <p role="status">{state==='error'?message:'Pairing ended.'}</p>
+   <button className="secondary" onClick={()=>setAttempt(x=>x+1)}>{state==='error'?'Try again':'Pair a phone'}</button>
+  </>:<>
+   {state==='paired'?<><p>Return to the scanner tab on your phone to scan again.</p><details><summary>Show pairing code</summary>{code}</details></>:<><p>Scan once, then reuse the same phone tab.</p>{code}</>}
+   <p className="pair-wait"><span className="online-dot"/>Waiting for your scan…</p>
+   <p className="cube-note">Pairing expires after 30 minutes of inactivity.</p>
+   <button className="secondary" onClick={disconnect}>Disconnect phone</button>
+  </>}
+ </div>;
 }
+function TurnControls({disabled,onMove}){
+ return <div className="cube-move-grid" role="group" aria-label="Cube controls">
+  {['U','D','L','R','F','B'].map(face=><div className="cube-move-group" key={face}>
+   <button aria-label={'Turn '+face+' clockwise'} disabled={disabled} onClick={()=>onMove(face)}>{face}</button>
+   <button aria-label={'Turn '+face+' counterclockwise'} disabled={disabled} onClick={()=>onMove(face+"'")}>{face}′</button>
+  </div>)}
+ </div>;
+}
+
+function CubeTabs({panels}){
+ const names=Object.keys(panels);
+ const [selected,select]=useState('Solver');
+ function navigate(event){
+  const i=names.indexOf(selected);
+  const next={ArrowLeft:(i+names.length-1)%names.length,ArrowRight:(i+1)%names.length,Home:0,End:names.length-1}[event.key];
+  if(next===undefined)return;
+  event.preventDefault();
+  select(names[next]);
+  event.currentTarget.children[next].focus();
+ }
+ return <>
+  <div role="tablist" aria-label="Cube tools" onKeyDown={navigate}>
+   {names.map(name=><button role="tab" key={name} id={'tab-'+name} aria-controls={'panel-'+name}
+    aria-selected={selected===name} tabIndex={selected===name?0:-1} onClick={()=>select(name)}>{name}</button>)}
+  </div>
+  {names.map(name=><div role="tabpanel" key={name} id={'panel-'+name} aria-labelledby={'tab-'+name}
+   hidden={selected!==name}>{panels[name]}</div>)}
+ </>;
+}
+
 function CubeExplorer({ scramble }) {
  const host=useRef(null), player=useRef(null), solveAbort=useRef(null), solveSerial=useRef(0);
- const [version,setVersion]=useState(0), [setup,setSetup]=useState(''), [animateSetup,setAnimateSetup]=useState(false), [error,setError]=useState(false), [algorithmIndex,setAlgorithmIndex]=useState(0), [cubeReady,setCubeReady]=useState(false);
+ const controls=useCubePlayback(player),playing=!!controls.playback;
+ const [fromScan,setFromScan]=useState(false), [error,setError]=useState(false), [algorithmIndex,setAlgorithmIndex]=useState(0), [cubeReady,setCubeReady]=useState(false);
  const [editing,setEditing]=useState(false), [faces,setFaces]=useState(solvedFacelets), [selected,setSelected]=useState('U'), [history,setHistory]=useState([]), [working,setWorking]=useState(false), [editError,setEditError]=useState(''), [scanning,setScanning]=useState(false);
  const [solveMethod,setSolveMethod]=useState('cfop'), [solveStage,setSolveStage]=useState('all'), [solveResult,setSolveResult]=useState('');
  const selectedAlgorithm=algorithms[algorithmIndex];
+ const latestScan=controls.log.find(entry=>entry.scan);
  useEffect(()=>{
-   let cancelled=false,cube;
+   let cancelled=false,cube,detach;
    setError(false);setCubeReady(false);
    import('cubing/twisty').then(({TwistyPlayer})=>{
      if(cancelled)return;
-     cube=new TwistyPlayer({puzzle:'3x3x3',background:'none',controlPanel:'none',viewerLink:'none',hintFacelets:'none',experimentalDragInput:'auto',experimentalMovePressInput:'basic',visualization:'PG3D',experimentalFaceletScale:0.97,experimentalSetupAlg:animateSetup?'':setup,alg:animateSetup?setup:''});
-     player.current=cube;host.current?.appendChild(cube);
-     cube.experimentalCurrentThreeJSPuzzleObject().catch(err=>console.error('Could not initialize cube:',err)).finally(()=>{if(cancelled)return;cube.jumpToStart();if(setup&&animateSetup)cube.play();setCubeReady(true)});
+     cube=new TwistyPlayer({puzzle:'3x3x3',background:'none',controlPanel:'none',viewerLink:'none',hintFacelets:'none',experimentalDragInput:'auto',experimentalMovePressInput:'basic',visualization:'PG3D',experimentalFaceletScale:0.97,indexer:'simple',experimentalMovePressCancelOptions:false});
+     player.current=cube;detach=controls.attach(cube);host.current?.appendChild(cube);
+     cube.experimentalCurrentThreeJSPuzzleObject().catch(err=>console.error('Could not initialize cube:',err)).finally(()=>{if(cancelled)return;cube.jumpToStart();setCubeReady(true)});
    }).catch(err=>{console.error('Could not load cube:',err);if(!cancelled)setError(true)});
-   return ()=>{cancelled=true;if(player.current===cube)player.current=null;cube?.remove()};
- },[version]);
- const reset=(alg,animate=false)=>{setSolveResult('');setAnimateSetup(animate);setSetup(alg);setVersion(v=>v+1)};
- const playAlgorithm=()=>{setSolveResult('');if(!player.current)return;player.current.pause();player.current.experimentalSetupAlg=setup;player.current.alg=selectedAlgorithm.moves;player.current.jumpToStart();player.current.play()};
+   return ()=>{cancelled=true;detach?.();if(player.current===cube)player.current=null;cube?.remove()};
+ },[]);
+ const reset=base=>{setSolveResult('');setEditError('');controls.restore(base)};
+ const playAlgorithm=async()=>{
+  const model=player.current.experimentalModel;
+  const [base,turns]=await Promise.all([model.setupAlg.get(),model.alg.get()]);
+  setSolveResult('');
+  controls.start([base.alg,turns.alg].join(' ').trim(),selectedAlgorithm.moves,selectedAlgorithm.name);
+ };
  const solveCube=async()=>{
   const cube=player.current;if(!cube||working)return;const serial=++solveSerial.current,controller=new AbortController();solveAbort.current=controller;setWorking(true);setEditError('');setSolveResult('');
   try{cube.pause();const pattern=await cube.experimentalModel.currentPattern.get();const plan=await planSolution(pattern,{method:solveMethod,stage:solveStage,signal:controller.signal});if(controller.signal.aborted||serial!==solveSerial.current||player.current!==cube)return;
    if(!plan.alg.trim()){setSolveResult(plan.label+' is already complete.');return}
-   cube.experimentalSetupAlg=plan.setup;cube.alg=plan.alg;cube.jumpToStart();cube.play();setSolveResult(plan.label+': '+plan.alg);
+   await controls.start(plan.setup,plan.alg,plan.label);setSolveResult(plan.label+': '+plan.alg);
   }catch(e){if(e.name!=='AbortError'&&serial===solveSerial.current)setEditError(e.message||'Could not solve this cube.');}
   finally{if(serial===solveSerial.current){solveAbort.current=null;setWorking(false)}}
  };
- const stopCube=()=>{solveSerial.current++;solveAbort.current?.abort();solveAbort.current=null;setWorking(false);player.current?.pause()};
- useEffect(()=>()=>{solveSerial.current++;solveAbort.current?.abort()},[]);
- const startEditing=async()=>{if(!player.current)return;setWorking(true);setEditError('');try{player.current.pause();const pattern=await player.current.experimentalModel.currentPattern.get();setFaces(await faceletsFromPattern(pattern));setHistory([]);setSelected('U');setEditing(true)}catch(err){console.error('Could not read cube state:',err);setEditError('Could not read the current cube. Try resetting it first.')}finally{setWorking(false)}};
- const receiveScan=async scanned=>{setScanning(false);setFaces(scanned);setHistory([]);setSelected('U');setEditing(true);setEditError('');try{await patternFromFacelets(scanned)}catch(e){setEditError('Check your scan: '+e.message)}};
+ useEffect(()=>()=>{solveAbort.current?.abort()},[]);
+ const startEditing=async()=>{if(!player.current)return;setWorking(true);setEditError('');try{player.current.pause();const pattern=await player.current.experimentalModel.currentPattern.get();setFromScan(false);setFaces(await faceletsFromPattern(pattern));setHistory([]);setSelected('U');setEditing(true)}catch(err){console.error('Could not read cube state:',err);setEditError('Could not read the current cube. Try resetting it first.')}finally{setWorking(false)}};
+ const receiveScan=async scanned=>{setScanning(false);setFromScan(true);setFaces(scanned);setHistory([]);setSelected('U');setEditing(true);setEditError('');try{await patternFromFacelets(scanned)}catch(e){setEditError('Check your scan: '+e.message)}};
  const paint=(face,index)=>{if(index===4||faces[face][index]===selected||working)return;setHistory(h=>[...h,faces]);setFaces(current=>({...current,[face]:current[face].map((v,i)=>i===index?selected:v)}));setEditError('')};
- const applyColors=async()=>{setWorking(true);setEditError('');try{const alg=await setupFromFacelets(faces);setEditing(false);reset(alg)}catch(e){setEditError(e.message||'Could not apply this cube state. Check the colors and try again.')}finally{setWorking(false)}};
+ const applyColors=async()=>{setWorking(true);setEditError('');try{const alg=await setupFromFacelets(faces);setEditing(false);controls.checkpoint(alg,fromScan?'Scanned cube':'Painted cube',fromScan);reset(alg)}catch(e){setEditError(e.message||'Could not apply this cube state. Check the colors and try again.')}finally{setWorking(false)}};
  const counts=Object.fromEntries(FACES.map(c=>[c,FACES.reduce((sum,f)=>sum+faces[f].filter(v=>v===c).length,0)]));
- return <section id="cube-view" className="view cube-view"><div className="page-heading"><div><div className="eyebrow"><span/> VIRTUAL CUBE</div><h1>{editing?'Match your cube':scanning?'Scan your cube':'Explore the cube'}<span>.</span></h1><p>{editing?'Choose a color, then click a sticker. Drag to rotate.':scanning?'Use your phone to capture each face.':'Turn layers and explore from every angle.'}</p></div><div className="cube-actions">{scanning?<button className="secondary" onClick={()=>setScanning(false)}>Cancel scan</button>:editing?<><button className="secondary" disabled={working} onClick={()=>{setEditing(false);setEditError('')}}>Cancel</button><button className="primary" disabled={working} onClick={applyColors}>{working?'Checking cube…':'Apply colors'}</button></>:<><button className="secondary" disabled={!cubeReady||working} onClick={()=>setScanning(true)}>Scan with phone</button><button className="secondary" disabled={!cubeReady||working} onClick={startEditing}>Set cube colors</button><button className="secondary" disabled={!cubeReady} onClick={stopCube}>■ &nbsp; Stop animation</button><button className="secondary" disabled={working} onClick={()=>reset('')}>Reset cube</button><button className="primary" disabled={!scramble||working} onClick={()=>reset(scramble,true)}>Apply current scramble</button></>}</div></div><div className="cube-workspace"><div className="cube-stage"><div className="cube-stage-heading"><span className="section-label">3 × 3 × 3</span><span>{editing?'CLICK A STICKER TO PAINT':'INTERACTIVE CUBE'}</span></div><div ref={host} className={'cube-canvas'+(working?' cube-busy':'')} hidden={editing} aria-label="Interactive three-dimensional cube"/>{editing&&<PaintableCube faces={faces} onPaint={paint}/>}{error&&<p className="cube-error" role="alert">Could not load the 3D cube. Refresh the page to try again.</p>}</div><div className="cube-controls">{scanning?<PhoneScanner onResult={receiveScan}/>:editing?<><span className="section-label">CUBE COLORS</span><h2>Paint your cube.</h2><p>Choose a color and click stickers on the cube. Drag to rotate it. Centers stay fixed.</p><div className="color-palette" aria-label="Sticker colors">{FACES.map(face=><button key={face} type="button" className={'color-choice '+(selected===face?'selected':'')} onClick={()=>setSelected(face)} disabled={working} aria-pressed={selected===face}><span style={{background:faceColors[face]}}/><span>{faceNames[face]} <small>{counts[face]}/9</small></span></button>)}</div><div className="editor-actions"><button className="secondary" disabled={working||!history.length} onClick={()=>{setFaces(history.at(-1));setHistory(h=>h.slice(0,-1));setEditError('')}}>Undo</button><button className="secondary" disabled={working} onClick={()=>{setHistory(h=>[...h,faces]);setFaces(solvedFacelets());setEditError('')}}>Reset colors</button></div><details className="flat-editor"><summary>Use keyboard-accessible flat view</summary><p className="cube-note">Hold white on top and green in front. The faces are unfolded below.</p><div className="cube-net">{['U','L','F','R','B','D'].map(face=><div className={'net-face net-'+face} key={face}><span>{faceNames[face]} · {face}</span><div className="net-grid">{faces[face].map((color,i)=><button type="button" key={i} className="net-sticker" style={{background:faceColors[color]}} onClick={()=>paint(face,i)} disabled={working||i===4} aria-label={`${faceNames[face]} face, row ${Math.floor(i/3)+1}, column ${i%3+1}: ${faceNames[color]}${i===4?', fixed center':''}`}/>)}</div></div>)}</div></details><p className="cube-note">Hold your physical cube with white on top and green in front. Keep white on top when checking the back.</p>{editError&&<p className="editor-error" role="alert">{editError}</p>}</>:<><div className="solve-panel algorithm-panel"><span className="section-label">CUBE SOLVER</span><h2>Solve the cube.</h2><label className="field-label" htmlFor="solve-method">METHOD</label><select id="solve-method" value={solveMethod} disabled={working} onChange={e=>{setSolveMethod(e.target.value);setSolveResult('');setEditError('')}}><option value="cfop">CFOP · staged</option><option value="quick">Quick solve · two-phase</option></select>{solveMethod==='cfop'&&<><label className="field-label" htmlFor="solve-stage">SOLVE THROUGH</label><select id="solve-stage" value={solveStage} disabled={working} onChange={e=>{setSolveStage(e.target.value);setSolveResult('');setEditError('')}}><option value="all">Full cube</option><option value="cross">White cross</option><option value="first">White layer</option><option value="f2l">First two layers</option><option value="oll">Orient last layer</option></select></>}<button className="primary algorithm-play" disabled={!cubeReady||working} onClick={solveCube}>{working?'Planning solve…':'Solve cube'}</button><p className="cube-note">Solves from the current cube. CFOP stages include earlier steps and may solve additional pieces.</p>{solveResult&&<p className="solve-result" role="status">{solveResult}</p>}{editError&&<p className="editor-error" role="alert">{editError}</p>}</div><span className="section-label">CUBE CONTROLS</span><h2>Make a move.</h2><p>Drag to rotate the view. Click a face near an edge to turn a layer; right-click to turn it the other way. You can also use the buttons below.</p><div className="cube-move-grid">{['U','D','L','R','F','B'].map(face=><div className="cube-move-group" key={face}><button type="button" aria-label={`Turn ${face} clockwise`} disabled={working} onClick={()=>{setSolveResult('');player.current?.experimentalAddMove(face)}}>{face}</button><button type="button" aria-label={`Turn ${face} counterclockwise`} disabled={working} onClick={()=>{setSolveResult('');player.current?.experimentalAddMove(face+"'")}}>{face}′</button></div>)}</div><p className="cube-note">Each button makes a quarter turn. The prime (′) turns in the opposite direction.</p><div className="algorithm-panel"><span className="section-label">ALGORITHM LIBRARY</span><h2>Practice an algorithm.</h2><label className="field-label" htmlFor="algorithm-select">CHOOSE AN ALGORITHM</label><select id="algorithm-select" value={algorithmIndex} onChange={e=>setAlgorithmIndex(Number(e.target.value))}>{algorithms.map((alg,i)=><option key={alg.name} value={i}>{alg.group} · {alg.name}</option>)}</select><div className="algorithm-moves" aria-label="Algorithm notation">{selectedAlgorithm.moves}</div><button className="primary algorithm-play" disabled={!cubeReady||working} onClick={playAlgorithm}>▶ &nbsp; Play algorithm</button><p className="cube-note">Plays from the last reset, applied scramble, or painted cube, replacing any manual turns.</p></div></>}</div></div></section>;
+ return <section id="cube-view" className="view cube-view"><div className="page-heading"><div><div className="eyebrow"><span/> VIRTUAL CUBE</div><h1>{editing?'Match your cube':scanning?'Scan your cube':'Explore the cube'}<span>.</span></h1><p>{editing?'Choose a color, then click a sticker. Drag to rotate.':scanning?'Use your phone to capture each face.':'Drag to rotate the view. Click a face to turn a layer.'}</p></div><div className="cube-actions">{scanning?<button className="secondary" onClick={()=>setScanning(false)}>Cancel scan</button>:editing?<><button className="secondary" disabled={working} onClick={()=>{setEditing(false);setEditError('')}}>Cancel</button><button className="primary" disabled={working} onClick={applyColors}>{working?'Checking cube…':'Apply colors'}</button></>:<><button className="secondary" disabled={!cubeReady||working||playing} onClick={()=>setScanning(true)}>Scan with phone</button><button className="secondary" disabled={!cubeReady||working||playing} onClick={startEditing}>Set cube colors</button><button className="secondary" disabled={!cubeReady||working} onClick={()=>{reset('');controls.checkpoint('','Solved cube')}}>Reset cube</button><button className="primary" disabled={!cubeReady||!scramble||working||playing} onClick={()=>{setSolveResult('');controls.start('',scramble,'Scramble')}}>Apply current scramble</button></>}</div></div><div className="cube-workspace"><div className="cube-stage"><div className="cube-stage-heading"><span className="section-label">{editing||scanning?"3 × 3 × 3":"CURRENT SCRAMBLE"}</span>{editing?<span>CLICK A STICKER TO PAINT</span>:!scanning&&latestScan&&<button className="latest-scan" disabled={working||!cubeReady} onClick={()=>reset(latestScan.base)}>⛶ Last scan</button>}</div>
+ {!editing&&!scanning&&<div className="cube-scramble"><strong>{scramble||'No scramble available'}</strong></div>}
+ <div ref={host} className={'cube-canvas'+(working?' cube-busy':'')} hidden={editing} aria-label="Interactive three-dimensional cube"/>
+ {!editing&&!scanning&&(playing?<PlaybackBar controls={controls}/>:<TurnControls disabled={!cubeReady||working} onMove={move=>{
+  setSolveResult('');
+  player.current?.experimentalAddMove(move);
+ }}/>)}
+ {editing&&<PaintableCube faces={faces} onPaint={paint}/>}{error&&<p className="cube-error" role="alert">Could not load the 3D cube. Refresh the page to try again.</p>}</div>
+ <div className={editing||scanning?"cube-controls":"cube-controls cube-tools"}>{scanning?<PhoneScanner onResult={receiveScan}/>:editing?<><span className="section-label">CUBE COLORS</span><h2>Paint your cube.</h2><p>Choose a color and click stickers on the cube. Drag to rotate it. Centers stay fixed.</p><div className="color-palette" aria-label="Sticker colors">{FACES.map(face=><button key={face} type="button" className={'color-choice '+(selected===face?'selected':'')} onClick={()=>setSelected(face)} disabled={working} aria-pressed={selected===face}><span style={{background:faceColors[face]}}/><span>{faceNames[face]} <small>{counts[face]}/9</small></span></button>)}</div><div className="editor-actions"><button className="secondary" disabled={working||!history.length} onClick={()=>{setFaces(history.at(-1));setHistory(h=>h.slice(0,-1));setEditError('')}}>Undo</button><button className="secondary" disabled={working} onClick={()=>{setHistory(h=>[...h,faces]);setFaces(solvedFacelets());setEditError('')}}>Reset colors</button></div><details className="flat-editor"><summary>Use keyboard-accessible flat view</summary><p className="cube-note">Hold white on top and green in front. The faces are unfolded below.</p><div className="cube-net">{['U','L','F','R','B','D'].map(face=><div className={'net-face net-'+face} key={face}><span>{faceNames[face]} · {face}</span><div className="net-grid">{faces[face].map((color,i)=><button type="button" key={i} className="net-sticker" style={{background:faceColors[color]}} onClick={()=>paint(face,i)} disabled={working||i===4} aria-label={`${faceNames[face]} face, row ${Math.floor(i/3)+1}, column ${i%3+1}: ${faceNames[color]}${i===4?', fixed center':''}`}/>)}</div></div>)}</div></details><p className="cube-note">Hold your physical cube with white on top and green in front. Keep white on top when checking the back.</p>{editError&&<p className="editor-error" role="alert">{editError}</p>}</>:<CubeTabs panels={{
+  Solver:<div className="solve-panel algorithm-panel"><h2>Solve the cube.</h2><label className="field-label" htmlFor="solve-method">METHOD</label><select id="solve-method" value={solveMethod} disabled={working} onChange={e=>{setSolveMethod(e.target.value);setSolveResult('');setEditError('')}}><option value="cfop">CFOP · staged</option><option value="quick">Quick solve · two-phase</option></select>{solveMethod==='cfop'&&<><label className="field-label" htmlFor="solve-stage">SOLVE THROUGH</label><select id="solve-stage" value={solveStage} disabled={working} onChange={e=>{setSolveStage(e.target.value);setSolveResult('');setEditError('')}}><option value="all">Full cube</option><option value="cross">White cross</option><option value="first">White layer</option><option value="f2l">First two layers</option><option value="oll">Orient last layer</option></select></>}<button className="primary algorithm-play" disabled={!cubeReady||working||playing} onClick={solveCube}>{working?'Planning solve…':'Solve cube'}</button><p className="cube-note">Solves from the current cube. CFOP stages include earlier steps and may solve additional pieces.</p>{solveResult&&<p className="solve-result" role="status">{solveResult}</p>}{editError&&<p className="editor-error" role="alert">{editError}</p>}</div>,
+  Algorithms:<div className="algorithm-panel"><h2>Practice an algorithm.</h2><label className="field-label" htmlFor="algorithm-select">CHOOSE AN ALGORITHM</label><select id="algorithm-select" value={algorithmIndex} onChange={e=>setAlgorithmIndex(Number(e.target.value))}>{algorithms.map((alg,i)=><option key={alg.name} value={i}>{alg.group} · {alg.name}</option>)}</select><div className="algorithm-moves" aria-label="Algorithm notation">{selectedAlgorithm.moves}</div><button className="primary algorithm-play" disabled={!cubeReady||working||playing} onClick={playAlgorithm}>▶ &nbsp; Play algorithm</button><p className="cube-note">Plays from the current cube position.</p></div>,
+  History:<CubeHistory controls={controls} disabled={working||!cubeReady} onRestore={reset}/>
+ }}/>}</div></div></section>;
 }
+function BackupMenu({onImport,onExport}){
+ const [open,setOpen]=useState(false);
+ const root=useRef(null),trigger=useRef(null),file=useRef(null);
+ useEffect(()=>{
+  if(!open)return;
+  const dismiss=e=>{if(!root.current?.contains(e.target))setOpen(false)};
+  document.addEventListener('pointerdown',dismiss);
+  return ()=>document.removeEventListener('pointerdown',dismiss);
+ },[open]);
+ function close(){setOpen(false);trigger.current.focus()}
+ return <div className="backup-menu" ref={root}
+  onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)}}
+  onKeyDown={e=>{if(e.key==='Escape'&&open)close()}}>
+  <button ref={trigger} aria-expanded={open} aria-controls="backup-actions" onClick={()=>setOpen(!open)}>
+   Backups <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2"/></svg>
+  </button>
+  <div id="backup-actions" hidden={!open}>
+   <button onClick={()=>{close();file.current.click()}}>Import backup</button>
+   <button onClick={()=>{close();onExport()}}>Export backup</button>
+  </div>
+  <input ref={file} type="file" accept="application/json,.json" hidden onChange={onImport}/>
+ </div>;
+}
+
 function App() {
  const [data,setData] = useState(load), [view,setView] = useState('timer'), [search,setSearch] = useState(''), [modal,setModal] = useState(null), [input,setInput] = useState(''), [scramble,setScramble] = useState(''), [scrambleStatus,setScrambleStatus] = useState('loading'), [timerState,setTimerState] = useState('idle'), [elapsed,setElapsed] = useState(0), [message,setMessage] = useState('');
  const stateRef=useRef('idle'), timer=useRef(), start=useRef(0), frame=useRef(), generation=useRef(0), toastTimer=useRef(), dialog=useRef(), timerPointer=useRef(null);
@@ -180,7 +307,7 @@ function App() {
  const penalty=p=>updateSession(s=>({...s,solves:s.solves.map(x=>x.id===modal.id?{...x,penalty:p}:x)}));
  const exportData=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='rubik-timer-backup.json';a.click();URL.revokeObjectURL(a.href)};
  const importData=async e=>{const file=e.target.files[0];if(!file)return;try{const d=JSON.parse(await file.text());if(!Array.isArray(d.sessions)||!d.sessions.length||!d.sessions.every(s=>typeof s.id==='string'&&typeof s.name==='string'&&Array.isArray(s.solves)&&s.solves.every(x=>typeof x.id==='string'&&Number.isFinite(x.ms)&&x.ms>=0&&['OK','+2','DNF'].includes(x.penalty))))throw Error();if(confirm('Replace all current sessions with this backup?')){if(!d.sessions.some(s=>s.id===d.active))d.active=d.sessions[0].id;setData(d);toast('Backup imported')}}catch{toast('Invalid Rubik Timer backup')}e.target.value=''};
- return <><div className="app"><aside className="sidebar"><div className="brand"><img className="brand-logo" src={logo} alt=""/><span>Rubik <span className="brand-dot">Timer</span></span></div><div className="nav-label">WORKSPACE</div><button className={'nav '+(view==='timer'?'active':'')} onClick={e=>{setView('timer');if(e.detail>0)e.currentTarget.blur()}}><span>◷</span> Timer <b>⌘</b></button><button className={'nav '+(view==='sessions'?'active':'')} onClick={()=>setView('sessions')}><span>▤</span> Sessions <b>{data.sessions.length}</b></button><button className={'nav '+(view==='cube'?'active':'')} onClick={()=>setView('cube')}><span>⬡</span> 3D Cube</button><div className="side-bottom"><div className="side-card"><span className="side-card-icon">✳</span><strong>Find your rhythm.</strong><p>Every solve is a step forward.</p></div><div className="local-note"><span className="online-dot"/> Saved on this device</div></div></aside><main><header><div className="breadcrumb">WORKSPACE <span>/</span> <strong>{view.toUpperCase()}</strong></div><div className="header-actions"><button className="icon-button" onClick={exportData} title="Export backup" aria-label="Export backup">⇩</button><label className="icon-button" title="Import backup" aria-label="Import backup">⇧<input type="file" accept="application/json" hidden onChange={importData}/></label><div className="avatar">RT</div></div></header>
+ return <><div className="app"><aside className="sidebar"><div className="brand"><img className="brand-logo" src={logo} alt=""/><span>Rubik <span className="brand-dot">Timer</span></span></div><div className="nav-label">WORKSPACE</div><button className={'nav '+(view==='timer'?'active':'')} onClick={e=>{setView('timer');if(e.detail>0)e.currentTarget.blur()}}><span>◷</span> Timer <b>⌘</b></button><button className={'nav '+(view==='sessions'?'active':'')} onClick={()=>setView('sessions')}><span>▤</span> Sessions <b>{data.sessions.length}</b></button><button className={'nav '+(view==='cube'?'active':'')} onClick={()=>setView('cube')}><span>⬡</span> 3D Cube</button><div className="side-bottom"><div className="side-card"><span className="side-card-icon">✳</span><strong>Find your rhythm.</strong><p>Every solve is a step forward.</p></div><div className="local-note"><span className="online-dot"/> Saved on this device</div></div></aside><main><header><div className="breadcrumb">WORKSPACE <span>/</span> <strong>{view.toUpperCase()}</strong></div><BackupMenu onImport={importData} onExport={exportData}/></header>
  {view==='cube'?<CubeExplorer scramble={scramble}/>:view==='timer'?<section id="timer-view" className="view"><div className="page-heading"><div><div className="eyebrow"><span/> READY TO PRACTICE</div><h1>Let's get solving<span>.</span></h1><p>One solve at a time, you're getting better.</p></div><button className="secondary" onClick={()=>setView('sessions')}>▤ &nbsp; Manage sessions</button></div><div className="workspace"><div className="main-column"><div className="scramble-card"><div className="card-top"><div><span className="section-label">SCRAMBLE</span><span className="event-pill">3 × 3 × 3</span></div><button className="text-button" onClick={()=>stateRef.current==='idle'?nextScramble():toast('Finish the current solve first')}>↻ <span>New scramble</span></button></div><div className="scramble">{scrambleStatus==='ready'?scramble:scrambleStatus==='loading'?'Generating random-state scramble…':'Could not generate a scramble. Select New scramble to retry.'}</div><div className="scramble-footer"><span>3×3 RANDOM-STATE SCRAMBLE</span><button className="copy-button" onClick={async()=>{try{if(!scramble)throw Error();await navigator.clipboard.writeText(scramble);toast('Scramble copied')}catch{toast('Could not copy scramble')}}}>⧉ &nbsp; Copy</button></div></div><div className="timer-card"><div className="timer-top"><span><i/> READY WHEN YOU ARE</span><button className="text-button" onClick={()=>{setInput('');setModal({type:'manual'})}}>＋ Add time</button></div><div className="timer-center"><div className={'timer '+timerState}>{format(elapsed)}</div><div className="timer-hint">{timerState==='holding'?'Keep holding…':timerState==='ready'?'Release to start':timerState==='running'?'Tap anywhere or press any key to stop':<><span className="timer-hint-keyboard"><kbd>SPACE</kbd> hold, then release to start</span><span className="timer-hint-touch">Hold anywhere, then release to start</span></>}</div></div><div className="timer-bottom"><span>FOCUS ON THE FLOW</span><span>✳</span></div></div><div className="stats">{[['SESSION BEST',valid.length?format(Math.min(...valid)):'—','Your fastest solve'],['AVERAGE OF 5',average(solves,5),'Last 5 solves'],['AVERAGE OF 12',average(solves,12),'Last 12 solves']].map(([label,v,sub])=><div className="stat" key={label}><span>{label}<i>↗</i></span><strong>{v}</strong><small>{sub}</small></div>)}</div></div><div className="solves-panel"><div className="solves-header"><div><span className="section-label">CURRENT SESSION</span><select aria-label="Current session" value={data.active} onChange={e=>setData(d=>({...d,active:e.target.value}))}>{data.sessions.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div><button className="add-square" title="New session" onClick={()=>openSession()}>＋</button></div><div className="solves-summary"><div><strong>{solves.length}</strong><span>SOLVES</span></div><div><strong>{valid.length?format(valid.reduce((a,b)=>a+b,0)/valid.length):'—'}</strong><span>MEAN</span></div><div><strong>{solves.length?display(solves.at(-1)):'—'}</strong><span>LATEST</span></div></div><div className="list-heading"><span>RECENT SOLVES</span><span>TIME</span></div><div className="solve-list">{solves.length?[...solves].map((s,i)=><div className="solve-row" key={s.id}><span className="index">{String(i+1).padStart(2,'0')}</span><button onClick={()=>setModal({type:'solve',id:s.id})}>{display(s)} &nbsp; ›</button></div>).reverse():<div className="empty"><span className="empty-icon">◷</span>No solves yet.<br/>Your first one is waiting for you.</div>}</div><div className="panel-footer">Your progress, all in one place <span>↗</span></div></div></div><footer><span>MADE FOR THE LOVE OF THE SOLVE</span></footer></section>:<section id="sessions-view" className="view"><div className="page-heading"><div><div className="eyebrow"><span/> YOUR PROGRESS, ORGANIZED</div><h1>My sessions<span>.</span></h1><p>Give your practice a place to live.</p></div><button className="primary" onClick={()=>openSession()}>＋ &nbsp; New session</button></div><div className="session-toolbar"><div><strong>All sessions</strong><span>{data.sessions.length} total</span></div><input placeholder="Search sessions..." aria-label="Search sessions" value={search} onChange={e=>setSearch(e.target.value)}/></div><div className="sessions-list">{data.sessions.filter(s=>s.name.toLowerCase().includes(search.toLowerCase())).map(s=>{const v=s.solves.map(value).filter(Number.isFinite);return <div className="session-row" key={s.id}><div className="session-symbol">◈</div><div className="session-info"><strong>{s.name} {s.id===data.active&&<span style={{color:'#91b978'}}>· Active</span>}</strong><small>3 × 3 × 3 &nbsp; · &nbsp; Created {new Date(s.created).toLocaleDateString()}</small></div><div className="session-meta"><strong>{s.solves.length}</strong>solves</div><div className="session-meta"><strong>{v.length?format(Math.min(...v)):'—'}</strong>best</div><div className="row-actions"><button onClick={()=>{setData(d=>({...d,active:s.id}));setView('timer')}}>Open</button><button onClick={()=>openSession(s)}>Rename</button><button className="danger" onClick={()=>{if(data.sessions.length===1){toast('Keep at least one session');return}if(confirm(`Delete “${s.name}” and its ${s.solves.length} solves?`))setData(d=>({...d,sessions:d.sessions.filter(x=>x.id!==s.id),active:d.active===s.id?d.sessions.find(x=>x.id!==s.id).id:d.active}))}}>Delete</button></div></div>})}</div></section>}</main></div>
  {['holding','ready'].includes(timerState)&&<div className={'timer-arming '+timerState} role="status">{timerState==='holding'?'Keep holding…':'Release to start'}</div>}
  {timerState==='running'&&<div className="timer-fullscreen" role="timer" aria-live="off"><div className="timer-fullscreen-value">{format(elapsed)}</div><p>Tap anywhere or press any key to stop</p></div>}

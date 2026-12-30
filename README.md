@@ -18,7 +18,9 @@ Choose **3D Cube → Scan with phone**, scan the QR code, allow camera access, a
 
 For fast local pairing, copy `.env.development.example` to `.env.development.local` and set the public HTTPS relay and hosted scanner URLs. Restart `npm run dev` and open `http://localhost:8000/` or `http://127.0.0.1:8000/`. The relay accepts these exact development origins and the configured production origin. The phone loads the published scanner.
 
-To test unpublished scanner changes, stop the dev server and run `npm run dev:tunnel` on the same port. This uses a temporary Cloudflare Quick Tunnel and requires `cloudflared` on PATH. Without a development relay URL, normal dev mode also uses the tunnel. Anyone with an active QR link can submit a scan. Pairings expire after 15 minutes.
+To test unpublished scanner changes, stop the dev server and run `npm run dev:tunnel` on the same port. This uses a temporary Cloudflare Quick Tunnel and requires `cloudflared` on PATH. Without a development relay URL, normal dev mode also uses the tunnel. Scan the QR once and keep the phone tab open. After sending, use **Scan another cube** there or open **Scan with phone** on the desktop and return to the same phone tab. The camera waits for a tap. Open the desktop scanner to receive a pending scan. Refreshing either page keeps the pairing, but unfinished camera captures are not saved.
+
+**Cancel scan** leaves the pairing available. **Disconnect phone** revokes the link. Anyone with the active link can use the pairing. Pairings expire after 30 minutes without a new request, join, submission or delivery. Background status checks do not renew them.
 
 ## GitHub Pages and the scanner relay
 

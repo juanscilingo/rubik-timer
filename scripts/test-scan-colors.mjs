@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { classifyShots } from '../scanner/colors.js';
+import { calibrate, classifyShots } from '../scanner/colors.js';
 import { centerColor } from '../scanner/live.js';
 const rgb={U:[245,245,245],R:[230,20,40],F:[20,190,55],D:[235,225,25],L:[235,120,25],B:[30,80,225]};
 const shots=Object.keys(rgb).map(face=>({face,samples:Array.from({length:9},()=>[...rgb[face]])}));
@@ -26,4 +26,37 @@ assert.equal(classifyShots(bright).faces.U[2],'U','Never force neutral white to 
 green.samples[0]=rgb.F;
 white.samples[2]=glare;
 assert.equal(classifyShots(bright).faces.U[2],'U','Leave balanced scans alone');
-console.log('Color classification and uncertainty checks passed.');
+// A reflected highlight can look almost white while retaining the original hue.
+const reflected=Object.entries(rgb).map(([face,c])=>({face,samples:Array(9).fill(c)}));
+for(const shot of reflected){
+ if(shot.face==='U')continue;
+ shot.samples[1]=rgb[shot.face].map(v=>Math.round(.3*v+.7*255));
+}
+const repaired=classifyShots(reflected);
+for(const {face} of reflected){
+ assert.equal(repaired.faces[face][1],face);
+ if(face!=='U')assert.equal(repaired.uncertain[face][1],true);
+}
+reflected.find(s=>s.face==='R').samples[1]=[255,255,255];
+assert.equal(classifyShots(reflected).faces.R[1],'U','Do not invent red from a fully clipped sample');
+assert.equal(calibrate([])(rgb.F).match,null);
+const first={face:'F',samples:Array(9).fill([60,182,96])};
+const partial=calibrate([first]);
+assert.equal(partial([62,184,94]).match,'F');
+assert.equal(partial(rgb.R).match,null);
+const next={face:'R',samples:Array(9).fill(rgb.R)};
+assert.equal(calibrate([first,next])(rgb.R).match,'R');
+assert.equal(partial(rgb.R).match,null,'Sessions must not share references');
+for(const gains of [[1,.91,.78],[.79,.92,1]]){
+ const tint=c=>c.map((v,j)=>Math.round(v*gains[j]));
+ const order=['F','R','B','L','U','D'];
+ const lit=order.map((face,i)=>({face,samples:Array.from({length:9},(_,j)=>tint(rgb[j===4?face:order[(i+1)%6]]))}));
+ const before=structuredClone(lit);
+ const result=classifyShots(lit);
+ for(const [i,f] of order.entries())assert.equal(result.faces[f][0],order[(i+1)%6]);
+ assert.deepEqual(lit,before,'Keep raw colors for recalibration');
+ const neutral=calibrate(lit)(tint(rgb.U)).ranking[0];
+ assert.equal(neutral.f,'U');
+ assert.ok(neutral.d<1);
+}
+console.log('Color calibration, lighting, balancing and uncertainty checks passed.');

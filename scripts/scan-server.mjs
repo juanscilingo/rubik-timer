@@ -1,13 +1,19 @@
+import {pairingAction} from '../relay/worker.js';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { waitForTunnel } from './tunnel-readiness.mjs';
 
-const port=18444, sessions=new Map(), TTL=15*60*1000, faces=['U','R','F','D','L','B'];
+const port=18444, sessions=new Map(), TTL=30*60*1000, faces=['U','R','F','D','L','B'];
 let tunnel, tunnelUrl, ready=false, checking=false, idleSince=Date.now(), closing=false;
 function shutdown(){if(closing)return;closing=true;tunnel?.kill();server.close();setTimeout(()=>process.exit(),500).unref()}
 process.on('message',message=>{if(message==='shutdown')shutdown()});process.on('disconnect',shutdown);process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);process.on('exit',()=>tunnel?.kill());
+function handleAction(req,res,session){
+ const params=new URL(req.url,'http://local').searchParams;
+ const reply=pairingAction(session,params.get('op'),params.get('id'));
+ return json(res,reply?200:409,reply||{error:'Invalid pairing action'});
+}
 function json(res,status,data){res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(data))}
 function local(req){return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)&&/^(localhost|127\.0\.0\.1):18444$/.test(req.headers.host||'')}
 function allowedOrigin(origin){try{const u=new URL(origin);return u.protocol==='http:'&&['127.0.0.1','localhost'].includes(u.hostname)}catch{return false}}
@@ -19,11 +25,12 @@ const server=http.createServer(async(req,res)=>{try{
   if(!local(req)||!allowedOrigin(origin))return json(res,403,{error:'Access denied'});
   res.setHeader('access-control-allow-origin',origin);res.setHeader('vary','Origin');res.setHeader('access-control-allow-methods','GET, POST, DELETE, OPTIONS');res.setHeader('access-control-allow-headers','content-type');
   if(req.method==='OPTIONS'){res.writeHead(204);return res.end()}
-  if(req.method==='POST'&&path==='/api/session'){const token=randomBytes(32).toString('hex'),expires=Date.now()+TTL;sessions.set(token,{expires,result:null});return json(res,200,{token,setupUrl:`${tunnelUrl}/#${token}`,expires})}
+  if(req.method==='POST'&&path==='/api/session'){const token=randomBytes(32).toString('hex'),expires=Date.now()+TTL;sessions.set(token,{expires,result:null,requested:true});return json(res,200,{token,setupUrl:`${tunnelUrl}/#${token}`,expires})}
   const match=path.match(/^\/api\/session\/([a-f0-9]{64})$/), session=match&&sessions.get(match[1]);
   if(!session||session.expires<Date.now())return json(res,404,{error:'Pairing expired'});
+  if(req.method==='POST')return handleAction(req,res,session);
   if(req.method==='DELETE'){sessions.delete(match[1]);idleSince=Date.now()-59000;return json(res,200,{ok:true})}
-  if(req.method==='GET')return json(res,200,{result:session.result,expires:session.expires});return json(res,405,{error:'Method not allowed'});
+  if(req.method==='GET')return json(res,200,{result:session.result,id:session.id,paired:!!session.paired,expires:session.expires});return json(res,405,{error:'Method not allowed'});
  }
  if(!tunnelUrl||req.headers.host!==new URL(tunnelUrl).host)return json(res,403,{error:'Access denied'});
  if(path.startsWith('/api/')){
@@ -31,10 +38,11 @@ const server=http.createServer(async(req,res)=>{try{
   if(!session||session.expires<Date.now())return json(res,404,{error:'Pairing expired'});
   if(origin!==tunnelUrl)return json(res,403,{error:'Access denied'});
   if(req.method!=='POST')return json(res,405,{error:'Method not allowed'});
+  if(req.url.includes('?op='))return handleAction(req,res,session);
   if(session.result)return json(res,409,{error:'Scan already submitted'});
   const data=await body(req);
   if(!data.faces||!faces.every(f=>Array.isArray(data.faces[f])&&data.faces[f].length===9&&data.faces[f][4]===f&&data.faces[f].every(v=>faces.includes(v))))return json(res,400,{error:'Invalid face colors'});
-  session.result=data.faces;return json(res,200,{ok:true});
+  session.id=randomBytes(16).toString('hex');session.expires=Date.now()+TTL;session.result=data.faces;return json(res,200,{ok:true});
  }
  if(req.method!=='GET')return json(res,405,{error:'Method not allowed'});
  const assets={'/':['index.html','text/html; charset=utf-8'],'/logo.svg':['logo.svg','image/svg+xml'],'/scanner.js':['scanner.js','text/javascript; charset=utf-8'],'/colors.js':['colors.js','text/javascript; charset=utf-8'],'/live.js':['live.js','text/javascript; charset=utf-8'],'/orientation.js':['orientation.js','text/javascript; charset=utf-8'],'/scanner.css':['scanner.css','text/css; charset=utf-8']};
