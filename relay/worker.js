@@ -26,7 +26,8 @@ export class PairingRoom {
 }
 export default {async fetch(request,env){
  const origin=request.headers.get('origin');
- if(!env.ALLOWED_ORIGIN||origin!==env.ALLOWED_ORIGIN)return json({error:'Access denied'},403);
+ const local=origin==='http://localhost:8000'||origin==='http://127.0.0.1:8000';
+ if(!env.ALLOWED_ORIGIN||(!local&&origin!==env.ALLOWED_ORIGIN))return json({error:'Access denied'},403);
  const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, DELETE, OPTIONS','access-control-allow-headers':'content-type','vary':'Origin'};
  if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  const match=new URL(request.url).pathname.match(/^\/(session|scan)\/([a-f0-9]{64})$/);

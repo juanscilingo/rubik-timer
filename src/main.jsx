@@ -72,18 +72,20 @@ function PhoneScanner({ onResult }) {
  const resultRef=useRef(onResult); resultRef.current=onResult;
  useEffect(()=>{
    let cancelled=false, timer, token, sessionUrl;
-   const relay=(import.meta.env.VITE_SCANNER_RELAY_URL||'').replace(/\/$/,'');
+   const relay=import.meta.env.MODE==='tunnel'?'':(import.meta.env.VITE_SCANNER_RELAY_URL||'').replace(/\/$/,'');
    async function start(){
      setState('starting');setMessage('');
      try{
        let session;
        if(relay){
          if(!relay.startsWith('https://'))throw new Error('The scanner relay must use HTTPS.');
+         const scanner=new URL(import.meta.env.VITE_SCANNER_PAGE_URL||'scanner/',location.href);
+         if(scanner.protocol!=='https:')throw new Error('Set VITE_SCANNER_PAGE_URL to the hosted HTTPS scanner page.');
          token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
          sessionUrl=relay+'/session/'+token;
          const response=await fetch(sessionUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
          if(!response.ok)throw new Error('Could not create a phone pairing session.');
-         const scanner=new URL('scanner/',location.href);scanner.searchParams.set('relay',relay);scanner.hash=token;
+         scanner.searchParams.set('relay',relay);scanner.hash=token;
          session={token,setupUrl:scanner.href};
        }else{
          if(!['localhost','127.0.0.1'].includes(location.hostname))throw new Error('Phone pairing needs a configured hosted relay.');

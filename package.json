@@ -13,6 +13,7 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 8000 --strictPort",
+    "dev:tunnel": "npm run dev -- --mode tunnel",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 8000 --strictPort",
     "inspect": "node scripts/inspect.mjs",

@@ -16,7 +16,9 @@ To inspect the timer and 3D cube in headless Chrome, run `npm run inspect`. The 
 
 Choose **3D Cube → Scan with phone**, scan the QR code, allow camera access, and align each requested face with the grid. Hold the requested face steady; its rotation does not matter, and the scan advances automatically. If several cube arrangements fit the scans, compare the options and select the matching one. Use even lighting and avoid glare. Review the resulting colors on the phone and the computer: stable readings can still be wrong. If a sticker does not match, choose a correction color and tap it, or use the face’s Rescan button; the other faces are kept. The computer checks that the cube is physically possible when you apply it. The camera image stays on the phone; the detected colors go through the pairing service.
 
-During local development the scan uses `cloudflared` on PATH and an internet connection to start a temporary Cloudflare Quick Tunnel. The QR code is a bearer link: anyone who has it can submit a scan while it is active. Pairings expire after 15 minutes. The app and timer do not need the tunnel for normal use.
+For fast local pairing, copy `.env.development.example` to `.env.development.local` and set the public HTTPS relay and hosted scanner URLs. Restart `npm run dev` and open `http://localhost:8000/` or `http://127.0.0.1:8000/`. The relay accepts these exact development origins and the configured production origin. The phone loads the published scanner.
+
+To test unpublished scanner changes, stop the dev server and run `npm run dev:tunnel` on the same port. This uses a temporary Cloudflare Quick Tunnel and requires `cloudflared` on PATH. Without a development relay URL, normal dev mode also uses the tunnel. Anyone with an active QR link can submit a scan. Pairings expire after 15 minutes.
 
 ## GitHub Pages and the scanner relay
 
@@ -36,7 +38,7 @@ if (!(Test-Path .env.production.local)) { Copy-Item .env.production.example .env
 
 Keep account-specific settings in the ignored local files. Use `npx wrangler login` for local authentication and GitHub Actions secrets for deployment credentials in CI. The browser bundle exposes the relay URL and any other referenced `VITE_` values, so never use them for credentials.
 
-Without that build-time setting, local development continues to use the tunnel, and a hosted site shows that the relay must be configured. The relay implementation is provided for deployment but is not automatically published.
+Without the production relay URL, a hosted site shows that the relay must be configured. The relay implementation is provided for deployment but is not automatically published.
 
 Run `npm run test:live`, `npm run test:relay`, `npm run test:scan-colors`, and `npm run test:cube-state` to check the scanner and cube logic. The browser scan test uses synthetic video; it does not replace testing with a physical cube and phone.
 
